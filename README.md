@@ -60,7 +60,7 @@ Prebuilt Linux x86_64 binaries (Ubuntu 24.04, glibc), no build needed:
   `https://github.com/vplauzon/dbx-benchmark/releases/download/latest/dbx-emitter-linux-x86_64.tar.gz` and `.sha256`
 - **Fixed version**: Actions → **Release** → **Run workflow** with a version such as `v0.1.0` (or push a `v*` tag) publishes a release (`.github/workflows/release.yml`).
 
-`EMITTER_RELEASE` in `bench.env` picks which one the nodes install.
+`EMITTER_RELEASE` in `bench.env` picks which one the nodes install. `bench.env.example` pins `v0.1.0`, so every experiment uses the same binary; `run.sh` prints the release it installs.
 
 ## Emitter options
 

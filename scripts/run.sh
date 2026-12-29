@@ -38,7 +38,7 @@ start_epoch=$(( (earliest + 59) / 60 * 60 ))
 start_at=$(date -u -d "@$start_epoch" +%FT%TZ)
 
 per_vm=$(awk -v total="$total" -v n="${#vms[@]}" 'BEGIN { printf "%.6f", total / n }')
-echo "run=$run_id vms=${#vms[@]} MB/min per VM=$per_vm start=$start_at duration=$duration"
+echo "run=$run_id release=$EMITTER_RELEASE vms=${#vms[@]} MB/min per VM=$per_vm start=$start_at duration=$duration"
 
 pids=()
 for vm in "${vms[@]}"; do
