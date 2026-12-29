@@ -60,7 +60,7 @@ Prebuilt Linux x86_64 binaries (Ubuntu 24.04, glibc), no build needed:
   `https://github.com/vplauzon/dbx-benchmark/releases/download/latest/dbx-emitter-linux-x86_64.tar.gz` and `.sha256`
 - **Fixed version**: Actions → **Release** → **Run workflow** with a version such as `v0.1.0` (or push a `v*` tag) publishes a release (`.github/workflows/release.yml`).
 
-`EMITTER_RELEASE` in `bench.env` picks which one the nodes install. `bench.env.example` pins `v0.1.0`, so every experiment uses the same binary; `run.sh` prints the release it installs.
+`EMITTER_RELEASE` in `bench.env` picks which one the nodes install. `bench.env.example` pins `v0.2.0`, so every experiment uses the same binary; `run.sh` prints the release it installs.
 
 ## Emitter options
 
@@ -78,10 +78,11 @@ Prebuilt Linux x86_64 binaries (Ubuntu 24.04, glibc), no build needed:
 | `--target-mb-per-min` | required | Target for this process (1 MB = 1,000,000 bytes) |
 | `--record-size` | 1000 | Serialized JSON bytes per record, 300 to 1,000,000 |
 | `--streams` | 1 | Concurrent Zerobus streams in this process |
+| `--max-inflight-batches` | 128 | Unacknowledged batches per stream before hand-off blocks; worst-case memory about streams × this × 1 MB |
 | `--duration` | 5m | Length of the run, e.g. `90s`, `10m`, `1h30m` |
 | `--start-at` | now | UTC start time, e.g. `2026-12-29T15:00:00Z` (see below) |
 
-Fixed in code (`emitter/src/config.rs`): batch hand-off every 100 ms, batches up to 1,000,000 bytes, 128 unacknowledged batches per stream, 1,000 distinct `device_id` values per stream, a metrics line every 10 s.
+Fixed in code (`emitter/src/config.rs`): batch hand-off every 100 ms, batches up to 1,000,000 bytes, 1,000 distinct `device_id` values per stream, a metrics line every 10 s.
 
 Because credentials come only from Key Vault through a managed identity, the emitter runs on the Azure VMs, not on a workstation.
 
@@ -102,7 +103,7 @@ Smoke test on one VM:
     az vmss list-instances -g <resource-group> -n <scale-set> --query "[].instanceId" -o tsv
     az vmss start -g <resource-group> -n <scale-set> --instance-ids <one-instance-id>
     bash scripts/reset-table.sh
-    # run-id, total MB/min, streams per VM, duration, record bytes
+    # run-id, total MB/min, streams per VM, duration, record bytes, [max in-flight batches, default 128]
     bash scripts/run.sh smoke-1 1 1 1m 1000
     bash scripts/status.sh
     az vmss deallocate -g <resource-group> -n <scale-set>

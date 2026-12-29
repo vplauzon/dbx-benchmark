@@ -1,9 +1,10 @@
 #!/usr/bin/env bash
 # Starts one run on every running VM of the scale set. Run it from Azure Cloud Shell.
 #
-#   bash scripts/run.sh <run-id> <total MB/min> [streams per VM] [duration] [record bytes]
+#   bash scripts/run.sh <run-id> <total MB/min> [streams per VM] [duration] [record bytes] [max in-flight batches]
 #
-#   duration   e.g. 90s, 10m, 1h (default 5m)
+#   duration               e.g. 90s, 10m, 1h (default 5m)
+#   max in-flight batches  unacknowledged batches per stream (default 128)
 #
 # Every node starts at the next whole minute at least 2 min + 20 s per VM from now, which leaves
 # time to deploy to every VM, and stops at start + duration.
@@ -17,11 +18,12 @@ total=${2:?total MB/min}
 streams=${3:-1}
 duration=${4:-5m}
 record_size=${5:-1000}
+max_inflight=${6:-128}
 
 cd "$(dirname "$0")/.."
 source ./bench.env
 
-for value in "$run_id" "$total" "$streams" "$duration" "$record_size"; do
+for value in "$run_id" "$total" "$streams" "$duration" "$record_size" "$max_inflight"; do
   [[ $value =~ ^[A-Za-z0-9._-]+$ ]] || { echo "invalid argument: $value" >&2; exit 1; }
 done
 
@@ -38,7 +40,7 @@ start_epoch=$(( (earliest + 59) / 60 * 60 ))
 start_at=$(date -u -d "@$start_epoch" +%FT%TZ)
 
 per_vm=$(awk -v total="$total" -v n="${#vms[@]}" 'BEGIN { printf "%.6f", total / n }')
-echo "run=$run_id release=$EMITTER_RELEASE vms=${#vms[@]} MB/min per VM=$per_vm start=$start_at duration=$duration"
+echo "run=$run_id release=$EMITTER_RELEASE vms=${#vms[@]} MB/min per VM=$per_vm start=$start_at duration=$duration max-inflight-batches=$max_inflight"
 
 pids=()
 for vm in "${vms[@]}"; do
@@ -55,7 +57,7 @@ systemd-run --unit=dbx-emitter --collect \\
   --endpoint "$ZEROBUS_ENDPOINT" --workspace-url "$DATABRICKS_WORKSPACE_URL" --table "$ZEROBUS_TABLE" \\
   --key-vault-url "$KEY_VAULT_URL" --managed-identity-client-id "$MANAGED_IDENTITY_CLIENT_ID" \\
   --run-id "$run_id" --node "$vm" --target-mb-per-min "$per_vm" --streams "$streams" \\
-  --duration "$duration" --record-size "$record_size" --start-at "$start_at"
+  --duration "$duration" --record-size "$record_size" --max-inflight-batches "$max_inflight" --start-at "$start_at"
 NODE
 )
   az vm run-command invoke -g "$RESOURCE_GROUP" -n "$vm" --command-id RunShellScript \

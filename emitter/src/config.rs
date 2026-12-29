@@ -7,9 +7,6 @@ use clap::Parser;
 pub const BATCH_INTERVAL: Duration = Duration::from_millis(100);
 /// Upper bound on one batch, in bytes (server limit is 10 MiB).
 pub const MAX_BATCH_BYTES: usize = 1_000_000;
-/// Unacknowledged batches allowed per stream before hand-off blocks.
-/// Worst-case memory is about streams * MAX_INFLIGHT_BATCHES * MAX_BATCH_BYTES.
-pub const MAX_INFLIGHT_BATCHES: usize = 128;
 /// Distinct device_id values per stream.
 pub const DEVICES_PER_STREAM: u64 = 1_000;
 /// Time between metrics lines.
@@ -61,6 +58,11 @@ pub struct Config {
     #[arg(long, default_value_t = 1)]
     pub streams: u32,
 
+    /// Unacknowledged batches allowed per stream before hand-off blocks.
+    /// Worst-case memory is about streams * this * 1 MB.
+    #[arg(long, default_value_t = 128)]
+    pub max_inflight_batches: usize,
+
     /// How long to emit, e.g. 90s, 10m, 1h30m.
     #[arg(long, default_value = "5m")]
     pub duration: humantime::Duration,
@@ -90,6 +92,10 @@ impl Config {
             "target-mb-per-min must be positive"
         );
         ensure!(self.streams > 0, "streams must be at least 1");
+        ensure!(
+            self.max_inflight_batches > 0,
+            "max-inflight-batches must be at least 1"
+        );
         ensure!(
             Duration::from(self.duration) >= Duration::from_secs(1),
             "duration must be at least 1s"

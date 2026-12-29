@@ -18,10 +18,7 @@ use tokio::time::Instant;
 use tokio_util::sync::CancellationToken;
 use tracing_subscriber::EnvFilter;
 
-use config::{
-    Config, BATCH_INTERVAL, DEVICES_PER_STREAM, MAX_BATCH_BYTES, MAX_INFLIGHT_BATCHES,
-    METRICS_INTERVAL,
-};
+use config::{Config, BATCH_INTERVAL, DEVICES_PER_STREAM, MAX_BATCH_BYTES, METRICS_INTERVAL};
 use generator::{payload_pool, RecordGenerator};
 use metrics::{Metrics, Reporter};
 use stream::StreamOpener;
@@ -64,7 +61,7 @@ async fn main() -> Result<()> {
         sdk,
         credentials,
         table: config.table.clone(),
-        max_inflight_batches: MAX_INFLIGHT_BATCHES,
+        max_inflight_batches: config.max_inflight_batches,
         metrics: metrics.clone(),
     });
 
