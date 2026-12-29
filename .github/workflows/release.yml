@@ -3,6 +3,11 @@ name: Release
 on:
   push:
     tags: ["v*"]
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "Version tag to create on the selected branch, e.g. v0.1.0"
+        required: true
 
 permissions:
   contents: write
@@ -12,6 +17,12 @@ jobs:
     # Same OS as the load generator VMs, so glibc matches.
     runs-on: ubuntu-24.04
     steps:
+      - name: Version
+        env:
+          VERSION: ${{ inputs.version || github.ref_name }}
+        run: |
+          [[ $VERSION =~ ^v[0-9]+\.[0-9]+\.[0-9]+ ]] || { echo "version must look like v1.2.3: $VERSION"; exit 1; }
+          echo "VERSION=$VERSION" >> "$GITHUB_ENV"
       - uses: actions/checkout@v4
       - run: rustup update stable && rustup default stable
       - run: cargo test --locked
@@ -24,4 +35,5 @@ jobs:
       - name: Publish
         env:
           GH_TOKEN: ${{ github.token }}
-        run: gh release create "$GITHUB_REF_NAME" dbx-emitter-linux-x86_64.tar.gz* --verify-tag --generate-notes
+        # A pushed tag already exists; from "Run workflow", the tag is created on the checked-out commit.
+        run: gh release create "$VERSION" dbx-emitter-linux-x86_64.tar.gz* --target "$GITHUB_SHA" --generate-notes
