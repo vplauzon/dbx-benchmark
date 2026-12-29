@@ -21,7 +21,15 @@ pub struct Config {
     #[arg(long, env = "ZEROBUS_TABLE")]
     pub table: String,
 
-    /// Key Vault URL. Ignored when ZEROBUS_CLIENT_ID and ZEROBUS_CLIENT_SECRET are both set.
+    /// Service principal client ID used to authenticate to Zerobus.
+    #[arg(long, env = "ZEROBUS_CLIENT_ID")]
+    pub client_id: Option<String>,
+
+    /// Service principal client secret used to authenticate to Zerobus.
+    #[arg(long, env = "ZEROBUS_CLIENT_SECRET", hide_env_values = true)]
+    pub client_secret: Option<String>,
+
+    /// Key Vault URL. Ignored when --client-id and --client-secret are both set.
     #[arg(long, env = "KEY_VAULT_URL")]
     pub key_vault_url: Option<String>,
 

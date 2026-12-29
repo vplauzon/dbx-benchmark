@@ -24,22 +24,19 @@ struct KeyVaultSecret {
     value: String,
 }
 
-/// Environment variables win (local development); otherwise managed identity + Key Vault.
+/// --client-id/--client-secret win; otherwise managed identity + Key Vault.
 pub async fn load(config: &Config) -> Result<Credentials> {
-    if let (Ok(client_id), Ok(client_secret)) = (
-        std::env::var("ZEROBUS_CLIENT_ID"),
-        std::env::var("ZEROBUS_CLIENT_SECRET"),
-    ) {
+    if let (Some(client_id), Some(client_secret)) = (&config.client_id, &config.client_secret) {
         return Ok(Credentials {
-            client_id,
-            client_secret,
+            client_id: client_id.clone(),
+            client_secret: client_secret.clone(),
         });
     }
 
     let vault = config
         .key_vault_url
         .as_deref()
-        .context("set KEY_VAULT_URL, or both ZEROBUS_CLIENT_ID and ZEROBUS_CLIENT_SECRET")?
+        .context("set --key-vault-url, or both --client-id and --client-secret")?
         .trim_end_matches('/');
     let http = reqwest::Client::builder()
         .no_proxy()

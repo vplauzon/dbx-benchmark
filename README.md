@@ -68,9 +68,9 @@ Prebuilt Linux x86_64 binaries (Ubuntu 24.04, glibc), no build needed:
 
 ## Smoke test from a workstation
 
-Set `ZEROBUS_CLIENT_ID` and `ZEROBUS_CLIENT_SECRET` in the shell, then:
+The service principal credentials come from `--client-id` / `--client-secret` (or the `ZEROBUS_CLIENT_ID` / `ZEROBUS_CLIENT_SECRET` environment variables). Without them, the emitter reads them from Key Vault (`--key-vault-url`) with the VM's managed identity. `run.sh` uses the flags when `bench.env` sets both values, and Key Vault otherwise.
 
-    cargo run --release -- --endpoint <endpoint> --workspace-url <url> --table vpdbx.zerobus.events --run-id smoke-1 --node laptop --target-mb-per-min 1 --duration 1m
+    cargo run --release -- --endpoint <endpoint> --workspace-url <url> --table vpdbx.zerobus.events --client-id <sp-client-id> --client-secret <sp-secret> --run-id smoke-1 --node laptop --target-mb-per-min 1 --duration 1m
 
 ## Run on the scale set (Cloud Shell)
 
