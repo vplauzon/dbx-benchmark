@@ -117,7 +117,13 @@ impl Reporter {
             failed: now.failed - before.failed,
             reopened: now.reopened - before.reopened,
         };
-        self.print("interval", delta, period, lag(due_records, now.sent), &latency);
+        self.print(
+            "interval",
+            delta,
+            period,
+            lag(due_records, now.sent),
+            &latency,
+        );
     }
 
     pub fn summary(&mut self, metrics: &Metrics, period: Duration, due_records: u64) {
@@ -133,8 +139,10 @@ impl Reporter {
     }
 
     fn take_latency(&mut self, metrics: &Metrics) -> Histogram<u64> {
-        let latency =
-            std::mem::replace(&mut *metrics.ack_latency_us.lock().unwrap(), new_histogram());
+        let latency = std::mem::replace(
+            &mut *metrics.ack_latency_us.lock().unwrap(),
+            new_histogram(),
+        );
         self.total_latency
             .add(&latency)
             .expect("histograms share the same bounds");
@@ -163,7 +171,8 @@ impl Reporter {
             sent_records: counts.sent,
             acked_records: counts.acked,
             acked_bytes,
-            acked_mb_per_min: acked_bytes as f64 / 1_000_000.0
+            acked_mb_per_min: acked_bytes as f64
+                / 1_000_000.0
                 / (period.as_secs_f64().max(0.001) / 60.0),
             failed_records: counts.failed,
             streams_reopened: counts.reopened,

@@ -9,7 +9,7 @@ Measures the performance of the following ingestion path, and finds its breaking
 | Path | Purpose |
 |---|---|
 | `emitter/` | Rust load generator |
-| `scripts/bootstrap.sh` | Downloads and verifies a release on a node |
+| `scripts/bootstrap.sh` | Downloads and verifies a published build on a node |
 | `scripts/run.sh` | Starts a run on every running VM of the scale set |
 | `scripts/status.sh` | Shows emitter state and last metrics per VM |
 | `scripts/reset-table.sh` | Recreates the table and deletes its old folder, between tests |
@@ -52,20 +52,35 @@ Small commits from many streams create many small files. Two views of it:
     cargo test
     cargo build --release
 
-Commit `Cargo.lock`: CI and releases build with `--locked`. Tag `v0.1.0` to publish a release.
+Commit `Cargo.lock`: CI and releases build with `--locked`.
+
+Prebuilt Linux x86_64 binaries (Ubuntu 24.04, glibc), no build needed:
+
+- **Latest `main`**: every push to `main` replaces the `latest` prerelease (`.github/workflows/latest.yml`):
+  `https://github.com/vplauzon/dbx-benchmark/releases/download/latest/dbx-emitter-linux-x86_64.tar.gz` and `.sha256`
+- **Fixed version**: tag `v0.1.0` (or later) to publish a release (`.github/workflows/release.yml`).
+
+`EMITTER_RELEASE` in `bench.env` picks which one the nodes install.
+
+## Timing a run
+
+`--start-at` (UTC, e.g. `2026-12-29T15:00:00Z`) and `--duration` (e.g. `90s`, `10m`, `1h`) define one window for every node. Each node opens its streams 10 s before the start time. A node that is ready late starts right away and still stops at start + duration, so the nodes overlap for most of the window and all stop at the same time. A node whose window is already over exits with an error. Without `--start-at`, a node starts as soon as its streams are open.
 
 ## Smoke test from a workstation
 
 Set `ZEROBUS_CLIENT_ID` and `ZEROBUS_CLIENT_SECRET` in the shell, then:
 
-    cargo run --release -- --endpoint <endpoint> --workspace-url <url> --table vpdbx.zerobus.events --run-id smoke-1 --node laptop --target-mb-per-min 1 --duration-seconds 60
+    cargo run --release -- --endpoint <endpoint> --workspace-url <url> --table vpdbx.zerobus.events --run-id smoke-1 --node laptop --target-mb-per-min 1 --duration 1m
 
 ## Run on the scale set (Cloud Shell)
 
     cp bench.env.example bench.env    # fill in
     az vmss start -g <resource-group> -n <scale-set>
     bash scripts/reset-table.sh
-    bash scripts/run.sh smoke-2 6 1 120
+    # run-id, total MB/min, streams per VM, duration, record bytes, [start UTC]
+    bash scripts/run.sh smoke-2 6 1 2m 1000 2026-12-29T15:00:00Z
     bash scripts/status.sh
     bash scripts/table-files.sh 60    # optional, Ctrl-C to stop
     az vmss deallocate -g <resource-group> -n <scale-set>
+
+Without a start time, `run.sh` picks the next whole minute at least 2 min + 20 s per VM away.

@@ -1,3 +1,5 @@
+use std::time::Duration;
+
 use anyhow::{ensure, Result};
 use clap::Parser;
 
@@ -47,13 +49,15 @@ pub struct Config {
     #[arg(long, env = "STREAMS", default_value_t = 1)]
     pub streams: u32,
 
-    /// How long to emit, in seconds.
-    #[arg(long, env = "DURATION_SECONDS", default_value_t = 300)]
-    pub duration_seconds: u64,
+    /// How long to emit, e.g. 90s, 10m, 1h30m.
+    #[arg(long, env = "DURATION", default_value = "5m")]
+    pub duration: humantime::Duration,
 
-    /// Optional Unix time (seconds) at which to start, to align several nodes.
-    #[arg(long, env = "START_AT_EPOCH")]
-    pub start_at_epoch: Option<u64>,
+    /// UTC time at which to start, e.g. 2026-12-29T15:00:00Z, so that several nodes run the
+    /// same window. Streams open shortly before. A node ready after this time starts at once
+    /// and still stops at start + duration. Without it, the run starts as soon as streams open.
+    #[arg(long, env = "START_AT")]
+    pub start_at: Option<humantime::Timestamp>,
 
     /// How often each stream hands off the records that have become due.
     #[arg(long, env = "BATCH_INTERVAL_MS", default_value_t = 100)]
@@ -95,10 +99,22 @@ impl Config {
             "target-mb-per-min must be positive"
         );
         ensure!(self.streams > 0, "streams must be at least 1");
-        ensure!(self.duration_seconds > 0, "duration-seconds must be at least 1");
-        ensure!(self.batch_interval_ms > 0, "batch-interval-ms must be at least 1");
-        ensure!(self.max_inflight_batches > 0, "max-inflight-batches must be at least 1");
-        ensure!(self.devices_per_stream > 0, "devices-per-stream must be at least 1");
+        ensure!(
+            Duration::from(self.duration) >= Duration::from_secs(1),
+            "duration must be at least 1s"
+        );
+        ensure!(
+            self.batch_interval_ms > 0,
+            "batch-interval-ms must be at least 1"
+        );
+        ensure!(
+            self.max_inflight_batches > 0,
+            "max-inflight-batches must be at least 1"
+        );
+        ensure!(
+            self.devices_per_stream > 0,
+            "devices-per-stream must be at least 1"
+        );
         ensure!(
             self.metrics_interval_seconds > 0,
             "metrics-interval-seconds must be at least 1"

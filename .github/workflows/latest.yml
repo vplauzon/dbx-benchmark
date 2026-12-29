@@ -1,0 +1,49 @@
+name: Latest build
+
+# Publishes the newest main commit as the "latest" prerelease, so a ready binary is always at
+# https://github.com/<owner>/<repo>/releases/download/latest/dbx-emitter-linux-x86_64.tar.gz
+# (and .sha256). Tag v* for a fixed version (release.yml).
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: latest-build
+  cancel-in-progress: false
+
+jobs:
+  publish:
+    # Same OS as the load generator VMs, so glibc matches.
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - run: rustup update stable && rustup default stable
+      - run: cargo test --locked
+      - run: cargo build --locked --release
+      - name: Package
+        run: |
+          asset=dbx-emitter-linux-x86_64.tar.gz
+          tar -czf "$asset" -C target/release dbx-emitter
+          sha256sum "$asset" > "$asset.sha256"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: dbx-emitter-linux-x86_64
+          path: dbx-emitter-linux-x86_64.tar.gz*
+      - name: Publish
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          git tag -f latest "$GITHUB_SHA"
+          git push -f origin refs/tags/latest
+          notes="Build of $GITHUB_SHA from main. Replaced on every push to main."
+          if gh release view latest >/dev/null 2>&1; then
+            gh release upload latest dbx-emitter-linux-x86_64.tar.gz* --clobber
+            gh release edit latest --prerelease --notes "$notes"
+          else
+            gh release create latest dbx-emitter-linux-x86_64.tar.gz* --prerelease \
+              --title "Latest main build" --notes "$notes"
+          fi

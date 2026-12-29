@@ -9,7 +9,7 @@ use std::io::IsTerminal;
 use std::sync::Arc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use anyhow::{anyhow, Result};
+use anyhow::{anyhow, bail, Result};
 use clap::Parser;
 use databricks_zerobus_ingest_sdk::ZerobusSdk;
 use futures::future::try_join_all;
@@ -41,9 +41,11 @@ async fn main() -> Result<()> {
     let config = Config::parse();
     config.validate()?;
 
-    let start_at = config
-        .start_at_epoch
-        .map(|seconds| UNIX_EPOCH + Duration::from_secs(seconds));
+    let start_at = config.start_at.map(SystemTime::from);
+    let duration = Duration::from(config.duration);
+    if let Some(start_at) = start_at {
+        remaining_duration(start_at, duration, SystemTime::now())?;
+    }
     let credentials = secrets::load(&config).await?;
     let seed = epoch_us(SystemTime::now()) as u64 ^ u64::from(std::process::id()).rotate_left(32);
     let pool = payload_pool(seed);
@@ -69,17 +71,16 @@ async fn main() -> Result<()> {
     let streams = try_join_all((0..config.streams).map(|_| opener.open()))
         .await
         .map_err(|error| anyhow!("opening streams: {error}"))?;
+    let mut duration = duration;
     if let Some(start_at) = start_at {
-        if SystemTime::now() > start_at {
-            tracing::warn!("ready after the requested start time; starting now");
-        }
         sleep_until_wall_clock(start_at).await;
+        duration = remaining_duration(start_at, duration, SystemTime::now())?;
     }
 
     let total = Schedule {
         start: Instant::now(),
         start_epoch_us: epoch_us(SystemTime::now()),
-        duration: Duration::from_secs(config.duration_seconds),
+        duration,
         records_per_second: config.records_per_second(),
     };
     let per_stream = Schedule {
@@ -101,8 +102,7 @@ async fn main() -> Result<()> {
             index,
             schedule: per_stream,
             // Spread streams across the interval instead of sending in lockstep.
-            first_tick_offset: batch_interval
-                .mul_f64(f64::from(index) / f64::from(config.streams)),
+            first_tick_offset: batch_interval.mul_f64(f64::from(index) / f64::from(config.streams)),
             batch_interval,
             max_batch_records: (config.max_batch_bytes / config.record_size) as u64,
             generator: RecordGenerator::new(
@@ -171,5 +171,49 @@ fn epoch_us(time: SystemTime) -> i64 {
 async fn sleep_until_wall_clock(target: SystemTime) {
     if let Ok(wait) = target.duration_since(SystemTime::now()) {
         tokio::time::sleep(wait).await;
+    }
+}
+
+/// Emitting time left so that the run ends at start_at + duration on every node.
+/// A node that is late starts at once instead of shifting its window.
+fn remaining_duration(
+    start_at: SystemTime,
+    duration: Duration,
+    now: SystemTime,
+) -> Result<Duration> {
+    let late = now.duration_since(start_at).unwrap_or_default();
+    let remaining = duration.saturating_sub(late);
+    if remaining.is_zero() {
+        bail!(
+            "the run window is over: started at {}, lasted {}",
+            humantime::format_rfc3339_seconds(start_at),
+            humantime::format_duration(duration)
+        );
+    }
+    if late >= Duration::from_secs(1) {
+        tracing::warn!(
+            late = %humantime::format_duration(Duration::from_secs(late.as_secs())),
+            "ready after the start time; starting now and keeping the common end time"
+        );
+    }
+    Ok(remaining)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_late_node_keeps_the_common_end_time() {
+        let start = UNIX_EPOCH + Duration::from_secs(1_000);
+        let minute = Duration::from_secs(60);
+        let early = start - Duration::from_secs(5);
+        assert_eq!(remaining_duration(start, minute, early).unwrap(), minute);
+        let late = start + Duration::from_secs(20);
+        assert_eq!(
+            remaining_duration(start, minute, late).unwrap(),
+            Duration::from_secs(40)
+        );
+        assert!(remaining_duration(start, minute, start + minute).is_err());
     }
 }

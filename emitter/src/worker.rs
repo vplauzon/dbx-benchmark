@@ -51,10 +51,7 @@ impl Worker {
         let schedule = self.schedule;
         let end = schedule.start + schedule.duration;
         let hard_stop = end + self.batch_interval + HAND_OFF_GRACE;
-        let mut ticker = interval_at(
-            schedule.start + self.first_tick_offset,
-            self.batch_interval,
-        );
+        let mut ticker = interval_at(schedule.start + self.first_tick_offset, self.batch_interval);
         ticker.set_missed_tick_behavior(MissedTickBehavior::Skip);
 
         let mut next: u64 = 0;
@@ -160,7 +157,10 @@ mod tests {
         };
         assert_eq!(schedule.due(schedule.start), 0);
         assert_eq!(schedule.due(schedule.start + Duration::from_secs(5)), 500);
-        assert_eq!(schedule.due(schedule.start + Duration::from_secs(60)), 1_000);
+        assert_eq!(
+            schedule.due(schedule.start + Duration::from_secs(60)),
+            1_000
+        );
         assert_eq!(schedule.event_time_us(100), 2_000_000);
     }
 }
