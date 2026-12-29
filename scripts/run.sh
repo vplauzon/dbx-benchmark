@@ -57,12 +57,9 @@ systemd-run --unit=dbx-emitter --collect \\
   --property=StandardOutput=append:/var/log/dbx-benchmark/metrics.jsonl \\
   --property=StandardError=append:/var/log/dbx-benchmark/emitter.log \\
   --property=LimitNOFILE=65536 \\
-  --setenv=ZEROBUS_ENDPOINT="$ZEROBUS_ENDPOINT" \\
-  --setenv=DATABRICKS_WORKSPACE_URL="$DATABRICKS_WORKSPACE_URL" \\
-  --setenv=ZEROBUS_TABLE="$ZEROBUS_TABLE" \\
-  --setenv=KEY_VAULT_URL="$KEY_VAULT_URL" \\
-  --setenv=MANAGED_IDENTITY_CLIENT_ID="$MANAGED_IDENTITY_CLIENT_ID" \\
   /opt/dbx-benchmark/dbx-emitter \\
+  --endpoint "$ZEROBUS_ENDPOINT" --workspace-url "$DATABRICKS_WORKSPACE_URL" --table "$ZEROBUS_TABLE" \\
+  --key-vault-url "$KEY_VAULT_URL" --managed-identity-client-id "$MANAGED_IDENTITY_CLIENT_ID" \\
   --run-id "$run_id" --node "$vm" --target-mb-per-min "$per_vm" --streams "$streams" \\
   --duration "$duration" --record-size "$record_size" --start-at "$start_at"
 NODE
