@@ -9,5 +9,6 @@ Measures the performance and breaking points of Databricks Zerobus Ingest into a
 - Lost records are counted, not replayed.
 - stdout carries only JSON metrics lines; logs go to stderr.
 - `event_type` holds the run ID. `sql/results.sql` depends on it.
+- Each test starts from a table recreated by `scripts/reset-table.sh` (version 0, empty folder). The file counts in `sql/results.sql` query 3 rely on it. Keep its DDL in sync with the table definition.
 - The SDK is `databricks-zerobus-ingest-sdk` 3.5. Check its docs.rs page before using an API; it changes quickly.
 - Before finishing a change: `cargo clippy --all-targets` and `cargo test`.

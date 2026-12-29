@@ -46,3 +46,36 @@ SELECT
   max(event_time) AS max_event_time
 FROM vpdbx.zerobus.events
 WHERE event_type = :run_id;
+
+-- 3. Per minute: commits and active data files, to see how fragmented the table gets.
+--    Rebuilt from the history: files added minus files removed by each commit, summed from
+--    version 0. Exact only if scripts/reset-table.sh recreated the table before the run.
+--    Covers every commit, including maintenance such as OPTIMIZE, not only :run_id.
+WITH history AS (
+  SELECT
+    version,
+    timestamp,
+    operation,
+    CAST(coalesce(operationMetrics['numAddedFiles'], operationMetrics['numFiles'], '0') AS BIGINT)
+      AS files_added,
+    CAST(coalesce(operationMetrics['numRemovedFiles'], '0') AS BIGINT) AS files_removed
+  FROM (DESCRIBE HISTORY vpdbx.zerobus.events)
+),
+running AS (
+  SELECT *, sum(files_added - files_removed) OVER (ORDER BY version) AS active_files
+  FROM history
+)
+SELECT
+  date_trunc('MINUTE', timestamp)           AS time_bucket,
+  count(*)                                  AS commits,
+  sum(files_added)                          AS files_added,
+  sum(files_removed)                        AS files_removed,
+  max_by(active_files, version)             AS active_files_at_end,
+  array_join(array_sort(collect_set(operation)), ',') AS operations
+FROM running
+GROUP BY ALL
+ORDER BY time_bucket;
+
+-- 4. Now: numFiles should match the last active_files_at_end above.
+--    scripts/table-files.sh also counts the blobs in the table folder.
+DESCRIBE DETAIL vpdbx.zerobus.events;
