@@ -1,4 +1,4 @@
-name: Latest build
+name: Publish latest binaries
 
 # Publishes the newest main commit as the "latest" prerelease, so a ready binary is always at
 # https://github.com/<owner>/<repo>/releases/download/latest/dbx-emitter-linux-x86_64.tar.gz

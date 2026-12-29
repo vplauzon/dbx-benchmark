@@ -56,7 +56,7 @@ Commit `Cargo.lock`: CI and releases build with `--locked`.
 
 Prebuilt Linux x86_64 binaries (Ubuntu 24.04, glibc), no build needed:
 
-- **Latest `main`**: every push to `main` (or Actions → **Latest build** → **Run workflow**) replaces the `latest` prerelease (`.github/workflows/latest.yml`):
+- **Latest `main`**: every push to `main` (or Actions → **Publish latest binaries** → **Run workflow**) replaces the `latest` prerelease (`.github/workflows/latest.yml`):
   `https://github.com/vplauzon/dbx-benchmark/releases/download/latest/dbx-emitter-linux-x86_64.tar.gz` and `.sha256`
 - **Fixed version**: Actions → **Release** → **Run workflow** with a version such as `v0.1.0` (or push a `v*` tag) publishes a release (`.github/workflows/release.yml`).
 
