@@ -64,49 +64,54 @@ Prebuilt Linux x86_64 binaries (Ubuntu 24.04, glibc), no build needed:
 
 ## Emitter options
 
-`dbx-emitter --help` prints the same list. Every flag can also be set with the environment variable shown. The source of truth is `emitter/src/config.rs`.
+`dbx-emitter --help` prints the same list. The source of truth is `emitter/src/config.rs`. The only environment variable read is `RUST_LOG` (log level, default `info`).
 
-| Flag | Env var | Default | Meaning |
-|---|---|---|---|
-| `--endpoint` | `ZEROBUS_ENDPOINT` | required | Zerobus endpoint, `<workspace-id>.zerobus.<region>.azuredatabricks.net` |
-| `--workspace-url` | `DATABRICKS_WORKSPACE_URL` | required | `https://adb-<id>.<n>.azuredatabricks.net` |
-| `--table` | `ZEROBUS_TABLE` | required | `catalog.schema.table` |
-| `--client-id` | `ZEROBUS_CLIENT_ID` | | Service principal client ID |
-| `--client-secret` | `ZEROBUS_CLIENT_SECRET` | | Service principal secret. With `--client-id`, Key Vault is not used |
-| `--key-vault-url` | `KEY_VAULT_URL` | | Key Vault holding `zerobus-client-id` and `zerobus-client-secret` |
-| `--managed-identity-client-id` | `MANAGED_IDENTITY_CLIENT_ID` | | User-assigned identity used to read Key Vault |
-| `--run-id` | `RUN_ID` | required | Written to `event_type` so SQL can isolate a run |
-| `--node` | `NODE_NAME` | required | Node name in metrics and `device_id` prefix |
-| `--target-mb-per-min` | `TARGET_MB_PER_MIN` | required | Target for this process (1 MB = 1,000,000 bytes) |
-| `--record-size` | `RECORD_SIZE` | 1000 | Serialized JSON bytes per record |
-| `--streams` | `STREAMS` | 1 | Concurrent Zerobus streams in this process |
-| `--duration` | `DURATION` | 5m | Length of the run, e.g. `90s`, `10m`, `1h30m` |
-| `--start-at` | `START_AT` | now | UTC start time, e.g. `2026-12-29T15:00:00Z` (see below) |
-| `--batch-interval-ms` | `BATCH_INTERVAL_MS` | 100 | How often each stream hands off due records |
-| `--max-batch-bytes` | `MAX_BATCH_BYTES` | 1000000 | Upper bound on one batch (server limit 10 MiB) |
-| `--max-inflight-batches` | `MAX_INFLIGHT_BATCHES` | 128 | Unacknowledged batches per stream before hand-off blocks |
-| `--devices-per-stream` | `DEVICES_PER_STREAM` | 1000 | Distinct `device_id` values per stream |
-| `--metrics-interval-seconds` | `METRICS_INTERVAL_SECONDS` | 10 | Seconds between metrics lines |
+| Flag | Default | Meaning |
+|---|---|---|
+| `--endpoint` | required | Zerobus endpoint, `<workspace-id>.zerobus.<region>.azuredatabricks.net` |
+| `--workspace-url` | required | `https://adb-<id>.<n>.azuredatabricks.net` |
+| `--table` | required | `catalog.schema.table` |
+| `--key-vault-url` | required | Key Vault holding `zerobus-client-id` and `zerobus-client-secret` |
+| `--managed-identity-client-id` | required | User-assigned identity the VM uses to read Key Vault |
+| `--run-id` | required | Written to `event_type` so SQL can isolate a run |
+| `--node` | required | Node name in metrics and `device_id` prefix |
+| `--target-mb-per-min` | required | Target for this process (1 MB = 1,000,000 bytes) |
+| `--record-size` | 1000 | Serialized JSON bytes per record, 300 to 1,000,000 |
+| `--streams` | 1 | Concurrent Zerobus streams in this process |
+| `--duration` | 5m | Length of the run, e.g. `90s`, `10m`, `1h30m` |
+| `--start-at` | now | UTC start time, e.g. `2026-12-29T15:00:00Z` (see below) |
+
+Fixed in code (`emitter/src/config.rs`): batch hand-off every 100 ms, batches up to 1,000,000 bytes, 128 unacknowledged batches per stream, 1,000 distinct `device_id` values per stream, a metrics line every 10 s.
+
+Because credentials come only from Key Vault through a managed identity, the emitter runs on the Azure VMs, not on a workstation.
 
 ## Timing a run
 
 `--start-at` (UTC, e.g. `2026-12-29T15:00:00Z`) and `--duration` (e.g. `90s`, `10m`, `1h`) define one window for every node. Each node opens its streams 10 s before the start time. A node that is ready late starts right away and still stops at start + duration, so the nodes overlap for most of the window and all stop at the same time. A node whose window is already over exits with an error. Without `--start-at`, a node starts as soon as its streams are open.
 
-## Smoke test from a workstation
-
-The service principal credentials come from `--client-id` / `--client-secret` (or the `ZEROBUS_CLIENT_ID` / `ZEROBUS_CLIENT_SECRET` environment variables). Without them, the emitter reads them from Key Vault (`--key-vault-url`) with the VM's managed identity. `run.sh` uses the flags when `bench.env` sets both values, and Key Vault otherwise.
-
-    cargo run --release -- --endpoint <endpoint> --workspace-url <url> --table vpdbx.zerobus.events --client-id <sp-client-id> --client-secret <sp-secret> --run-id smoke-1 --node laptop --target-mb-per-min 1 --duration 1m
+`run.sh` always passes `--start-at`: the next whole minute at least 2 min + 20 s per VM from now, which leaves time to deploy to every VM.
 
 ## Run on the scale set (Cloud Shell)
 
+`run.sh` targets every **running** VM of the scale set, so the number of started VMs sets the scale of a test.
+
     cp bench.env.example bench.env    # fill in
+
+Smoke test on one VM:
+
+    az vmss list-instances -g <resource-group> -n <scale-set> --query "[].instanceId" -o tsv
+    az vmss start -g <resource-group> -n <scale-set> --instance-ids <one-instance-id>
+    bash scripts/reset-table.sh
+    # run-id, total MB/min, streams per VM, duration, record bytes
+    bash scripts/run.sh smoke-1 1 1 1m 1000
+    bash scripts/status.sh
+    az vmss deallocate -g <resource-group> -n <scale-set>
+
+Full test:
+
     az vmss start -g <resource-group> -n <scale-set>
     bash scripts/reset-table.sh
-    # run-id, total MB/min, streams per VM, duration, record bytes, [start UTC]
-    bash scripts/run.sh smoke-2 6 1 2m 1000 2026-12-29T15:00:00Z
+    bash scripts/run.sh test-1 600 4 10m 1000
     bash scripts/status.sh
     bash scripts/table-files.sh 60    # optional, Ctrl-C to stop
     az vmss deallocate -g <resource-group> -n <scale-set>
-
-Without a start time, `run.sh` picks the next whole minute at least 2 min + 20 s per VM away.

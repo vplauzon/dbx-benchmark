@@ -18,7 +18,10 @@ use tokio::time::Instant;
 use tokio_util::sync::CancellationToken;
 use tracing_subscriber::EnvFilter;
 
-use config::Config;
+use config::{
+    Config, BATCH_INTERVAL, DEVICES_PER_STREAM, MAX_BATCH_BYTES, MAX_INFLIGHT_BATCHES,
+    METRICS_INTERVAL,
+};
 use generator::{payload_pool, RecordGenerator};
 use metrics::{Metrics, Reporter};
 use stream::StreamOpener;
@@ -61,7 +64,7 @@ async fn main() -> Result<()> {
         sdk,
         credentials,
         table: config.table.clone(),
-        max_inflight_batches: config.max_inflight_batches,
+        max_inflight_batches: MAX_INFLIGHT_BATCHES,
         metrics: metrics.clone(),
     });
 
@@ -95,7 +98,7 @@ async fn main() -> Result<()> {
     );
 
     let cancel = CancellationToken::new();
-    let batch_interval = Duration::from_millis(config.batch_interval_ms);
+    let batch_interval = BATCH_INTERVAL;
     let mut workers = JoinSet::new();
     for (index, open) in (0..config.streams).zip(streams) {
         let worker = Worker {
@@ -104,13 +107,13 @@ async fn main() -> Result<()> {
             // Spread streams across the interval instead of sending in lockstep.
             first_tick_offset: batch_interval.mul_f64(f64::from(index) / f64::from(config.streams)),
             batch_interval,
-            max_batch_records: (config.max_batch_bytes / config.record_size) as u64,
+            max_batch_records: (MAX_BATCH_BYTES / config.record_size) as u64,
             generator: RecordGenerator::new(
                 &config.node,
                 index,
                 &config.run_id,
                 config.record_size,
-                config.devices_per_stream,
+                DEVICES_PER_STREAM,
                 pool.clone(),
                 seed.wrapping_add(u64::from(index) + 1),
             ),
@@ -121,7 +124,7 @@ async fn main() -> Result<()> {
     }
 
     let mut reporter = Reporter::new(&config);
-    let period = Duration::from_secs(config.metrics_interval_seconds);
+    let period = METRICS_INTERVAL;
     let mut ticker = tokio::time::interval_at(total.start + period, period);
     let mut last_report = total.start;
     let mut failure = None;

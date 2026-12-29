@@ -7,7 +7,7 @@ publish = false
 
 [dependencies]
 anyhow = "1"
-clap = { version = "4", features = ["derive", "env"] }
+clap = { version = "4", features = ["derive"] }
 databricks-zerobus-ingest-sdk = "3.5"
 futures = "0.3"
 hdrhistogram = { version = "7", default-features = false }

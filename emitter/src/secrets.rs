@@ -24,20 +24,9 @@ struct KeyVaultSecret {
     value: String,
 }
 
-/// --client-id/--client-secret win; otherwise managed identity + Key Vault.
+/// Reads the Zerobus service principal from Key Vault with the VM's managed identity.
 pub async fn load(config: &Config) -> Result<Credentials> {
-    if let (Some(client_id), Some(client_secret)) = (&config.client_id, &config.client_secret) {
-        return Ok(Credentials {
-            client_id: client_id.clone(),
-            client_secret: client_secret.clone(),
-        });
-    }
-
-    let vault = config
-        .key_vault_url
-        .as_deref()
-        .context("set --key-vault-url, or both --client-id and --client-secret")?
-        .trim_end_matches('/');
+    let vault = config.key_vault_url.trim_end_matches('/');
     let http = reqwest::Client::builder()
         .no_proxy()
         .timeout(Duration::from_secs(10))
@@ -45,8 +34,7 @@ pub async fn load(config: &Config) -> Result<Credentials> {
 
     let mut attempt = 1;
     loop {
-        match load_from_key_vault(&http, vault, config.managed_identity_client_id.as_deref()).await
-        {
+        match load_from_key_vault(&http, vault, &config.managed_identity_client_id).await {
             Ok(credentials) => return Ok(credentials),
             Err(error) if attempt < ATTEMPTS => {
                 tracing::warn!(attempt, "reading credentials failed, retrying: {error:#}");
@@ -61,15 +49,13 @@ pub async fn load(config: &Config) -> Result<Credentials> {
 async fn load_from_key_vault(
     http: &reqwest::Client,
     vault: &str,
-    identity: Option<&str>,
+    identity: &str,
 ) -> Result<Credentials> {
-    let mut query = vec![
+    let query = [
         ("api-version", "2018-02-01"),
         ("resource", "https://vault.azure.net"),
+        ("client_id", identity),
     ];
-    if let Some(client_id) = identity {
-        query.push(("client_id", client_id));
-    }
     let token: ImdsToken = http
         .get(IMDS_TOKEN_URL)
         .header("Metadata", "true")
