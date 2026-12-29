@@ -1,0 +1,13 @@
+# dbx-benchmark
+
+Measures the performance and breaking points of Databricks Zerobus Ingest into a managed Delta table, queried by Lakehouse//RT.
+`emitter/` is a Rust open-loop load generator; `scripts/` runs from Azure Cloud Shell.
+
+- This repo is public. Never commit subscription, tenant or workspace IDs, or any secret. Environment values live in `bench.env` (git-ignored).
+- Keep docs, comments and commit messages neutral and factual: what is measured and how.
+- Keep the load open-loop: `event_time` is when a record was due, not when it was sent. Do not slow the schedule down to match the server.
+- Lost records are counted, not replayed.
+- stdout carries only JSON metrics lines; logs go to stderr.
+- `event_type` holds the run ID. `sql/results.sql` depends on it.
+- The SDK is `databricks-zerobus-ingest-sdk` 3.5. Check its docs.rs page before using an API; it changes quickly.
+- Before finishing a change: `cargo clippy --all-targets` and `cargo test`.

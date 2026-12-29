@@ -1,0 +1,27 @@
+name: Release
+
+on:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    # Same OS as the load generator VMs, so glibc matches.
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - run: rustup update stable && rustup default stable
+      - run: cargo test --locked
+      - run: cargo build --locked --release
+      - name: Package
+        run: |
+          asset=dbx-emitter-linux-x86_64.tar.gz
+          tar -czf "$asset" -C target/release dbx-emitter
+          sha256sum "$asset" > "$asset.sha256"
+      - name: Publish
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release create "$GITHUB_REF_NAME" dbx-emitter-linux-x86_64.tar.gz* --verify-tag --generate-notes
