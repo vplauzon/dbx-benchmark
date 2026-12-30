@@ -12,11 +12,20 @@ pub const DEVICES_PER_STREAM: u64 = 1_000;
 /// Time between metrics lines.
 pub const METRICS_INTERVAL: Duration = Duration::from_secs(10);
 
-#[derive(Clone, Copy, ValueEnum, serde::Serialize)]
+#[derive(Clone, Copy, Debug, ValueEnum, serde::Serialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Format {
     Json,
     Protobuf,
+}
+
+#[derive(Clone, Copy, Debug, ValueEnum, serde::Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Content {
+    /// Random URL-safe characters.
+    Random,
+    /// Readable application log lines: level, correlation GUID, message, key=value context.
+    Logs,
 }
 
 /// Open-loop load generator for Databricks Zerobus Ingest.
@@ -77,6 +86,10 @@ pub struct Config {
     /// Record encoding; record size and target rate are always JSON-equivalent.
     #[arg(long, value_enum, default_value = "json")]
     pub format: Format,
+
+    /// Text of the payload column. The table schema is the same for both.
+    #[arg(long, value_enum, default_value = "random")]
+    pub content: Content,
 
     /// How long to emit, e.g. 90s, 10m, 1h30m.
     #[arg(long, default_value = "5m")]

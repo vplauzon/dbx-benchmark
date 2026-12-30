@@ -79,3 +79,14 @@ ORDER BY time_bucket;
 -- 4. Now: numFiles should match the last active_files_at_end above.
 --    scripts/table-files.sh also counts the blobs in the table folder.
 DESCRIBE DETAIL vpdbx.zerobus.events;
+
+-- 5. Runs with --content logs only: records per level, from the first word of payload.
+--    The emitter draws about 95.95% Warning, 4% Information and 0.05% Error.
+SELECT
+  split_part(payload, ' ', 1)                         AS level,
+  count(*)                                            AS records,
+  round(100 * count(*) / sum(count(*)) OVER (), 3)    AS percent
+FROM vpdbx.zerobus.events
+WHERE event_type = :run_id
+GROUP BY ALL
+ORDER BY records DESC;

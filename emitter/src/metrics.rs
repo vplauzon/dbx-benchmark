@@ -7,7 +7,7 @@ use databricks_zerobus_ingest_sdk::StreamStatsReader;
 use hdrhistogram::Histogram;
 use serde::Serialize;
 
-use crate::config::Format;
+use crate::config::{Content, Format};
 
 fn new_histogram() -> Histogram<u64> {
     // 1 us to 10 minutes, 3 significant digits.
@@ -145,6 +145,7 @@ struct Line<'a> {
     streams: u32,
     open_streams: u64,
     format: Format,
+    content: Content,
     max_inflight_batches: usize,
     record_size: usize,
     target_mb_per_min: f64,
@@ -176,6 +177,7 @@ pub struct Reporter {
     node: String,
     streams: u32,
     format: Format,
+    content: Content,
     max_inflight_batches: usize,
     record_size: usize,
     target_mb_per_min: f64,
@@ -191,6 +193,7 @@ impl Reporter {
             node: config.node.clone(),
             streams: config.streams,
             format: config.format,
+            content: config.content,
             max_inflight_batches: config.max_inflight_batches,
             record_size: config.record_size,
             target_mb_per_min: config.target_mb_per_min,
@@ -284,6 +287,7 @@ impl Reporter {
             streams: self.streams,
             open_streams: counts.open_streams,
             format: self.format,
+            content: self.content,
             max_inflight_batches: self.max_inflight_batches,
             record_size: self.record_size,
             target_mb_per_min: self.target_mb_per_min,

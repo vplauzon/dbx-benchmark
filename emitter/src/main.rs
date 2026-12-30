@@ -1,5 +1,6 @@
 mod config;
 mod generator;
+mod logs;
 mod metrics;
 mod recycle;
 mod secrets;
@@ -22,7 +23,7 @@ use tracing_subscriber::EnvFilter;
 use config::{
     Config, Format, BATCH_INTERVAL, DEVICES_PER_STREAM, MAX_BATCH_BYTES, METRICS_INTERVAL,
 };
-use generator::{payload_pool, protobuf_descriptor, RecordGenerator};
+use generator::{protobuf_descriptor, Payloads, RecordGenerator};
 use metrics::{Metrics, Reporter};
 use stream::StreamOpener;
 use worker::{Schedule, Worker};
@@ -51,7 +52,7 @@ async fn main() -> Result<()> {
     }
     let credentials = secrets::load(&config).await?;
     let seed = epoch_us(SystemTime::now()) as u64 ^ u64::from(std::process::id()).rotate_left(32);
-    let pool = payload_pool(seed);
+    let payloads = Payloads::new(config.content, seed);
     let metrics = Arc::new(Metrics::new());
     let stream_lifetime = Duration::from(config.stream_lifetime);
     let recycling = !stream_lifetime.is_zero();
@@ -127,7 +128,7 @@ async fn main() -> Result<()> {
                 &config.run_id,
                 config.record_size,
                 DEVICES_PER_STREAM,
-                pool.clone(),
+                payloads.clone(),
                 seed.wrapping_add(u64::from(index) + 1),
             ),
             opener: opener.clone(),
