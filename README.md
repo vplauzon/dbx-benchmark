@@ -101,7 +101,7 @@ Because credentials come only from Key Vault through a managed identity, the emi
 
 `run.sh` always passes `--start-at`: the next whole minute at least 2 min + 20 s per VM from now, which leaves time to deploy to every VM.
 
-With recycling enabled, the emitter attempts one round-robin replacement every `stream-lifetime / streams`, skipping missed ticks and starting no replacements in the last 30 seconds. Only one stream opens at a time. The old stream continues sending while its replacement opens. The slot sends its next due batch on the new stream and switches after that batch is acknowledged; the old stream drains in the background. The slot keeps the same schedule and sequence. A failed open leaves the old stream sending, and a failed probe is not replayed.
+With recycling enabled, the emitter attempts one round-robin replacement every `stream-lifetime / streams`, skipping missed ticks and starting no replacements in the last 30 seconds. Only one stream opens at a time. The old stream continues sending while its replacement opens. The slot sends its next due batch on the new stream and switches after that batch is acknowledged; the old stream drains in the background. The slot keeps the same schedule and sequence. A failed open leaves the old stream sending. If the SDK rejects the probe batch or fails its acknowledgment, the old stream sends those same records, so the sequence has no gap; the probe is not counted as sent or failed. If the run ends before the probe is acknowledged, the batch stays tracked on the draining new stream.
 
 ## Run on the scale set (Cloud Shell)
 

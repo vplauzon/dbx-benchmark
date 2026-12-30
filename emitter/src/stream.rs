@@ -129,6 +129,21 @@ impl OpenStream {
         result
     }
 
+    /// Sends a replacement probe without counting it. The caller either counts it with
+    /// `track` or, if the SDK reports a failure, resends the same records on the old stream.
+    pub async fn send_untracked(
+        &self,
+        batch: Vec<EncodedRecord>,
+    ) -> Result<Option<OffsetId>, ZerobusError> {
+        self.stream.ingest_records_offset(batch).await
+    }
+
+    pub fn track(&self, offset: OffsetId, records: u64, encoded_bytes: u64, handed_off: Instant) {
+        self.tracker.metrics.add_sent(records);
+        self.tracker
+            .register(offset, records, encoded_bytes, handed_off);
+    }
+
     pub async fn wait_for_ack(&self, offset: OffsetId) -> Result<(), ZerobusError> {
         self.stream.wait_for_offset(offset).await
     }
