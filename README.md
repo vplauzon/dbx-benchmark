@@ -54,7 +54,7 @@ Small commits from many streams create many small files. Two views of it:
 
 ## Build
 
-Build from source with Rust and `protoc` (`protobuf-compiler` on Ubuntu):
+Build from source with Rust:
 
     cargo test
     cargo build --release
