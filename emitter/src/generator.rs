@@ -1,6 +1,28 @@
 use std::fmt::Write;
 use std::sync::Arc;
 
+use anyhow::{Context, Result};
+use databricks_zerobus_ingest_sdk::EncodedRecord;
+use prost::Message;
+use prost_types::{DescriptorProto, FileDescriptorSet};
+
+use crate::config::Format;
+
+mod protobuf {
+    include!(concat!(env!("OUT_DIR"), "/benchmark.rs"));
+}
+
+pub fn protobuf_descriptor() -> Result<DescriptorProto> {
+    FileDescriptorSet::decode(
+        include_bytes!(concat!(env!("OUT_DIR"), "/event_descriptor.bin")).as_slice(),
+    )?
+    .file
+    .into_iter()
+    .flat_map(|file| file.message_type)
+    .find(|message| message.name() == "Event")
+    .context("compiled protobuf descriptor has no Event message")
+}
+
 /// Large enough that slices rarely repeat within a compressor's window, which would
 /// otherwise make the stored data look unrealistically small.
 const POOL_BYTES: usize = 16 * 1024 * 1024;
@@ -63,8 +85,15 @@ impl RecordGenerator {
     }
 
     /// One JSON record of exactly `record_size` bytes. TIMESTAMP is epoch microseconds.
-    pub fn record(&mut self, sequence: u64, event_time_us: i64) -> String {
+    fn record(&mut self, sequence: u64, event_time_us: i64) -> String {
         let mut json = String::with_capacity(self.record_size);
+        self.write_json_header(&mut json, sequence, event_time_us);
+        json.push_str(self.payload(json.len()));
+        json.push_str("\"}");
+        json
+    }
+
+    fn write_json_header(&self, json: &mut String, sequence: u64, event_time_us: i64) {
         write!(
             json,
             r#"{{"event_time":{event_time_us},"device_id":"{}-{}","event_type":"{}","payload":""#,
@@ -73,17 +102,100 @@ impl RecordGenerator {
             self.run_id
         )
         .expect("writing to a String cannot fail");
-        let filler = self.record_size.saturating_sub(json.len() + 2);
+    }
+
+    fn payload(&mut self, header_len: usize) -> &str {
+        let filler = self.record_size.saturating_sub(header_len + 2);
         let start = (self.rng.next() % (self.pool.len() - filler + 1) as u64) as usize;
-        json.push_str(&self.pool[start..start + filler]);
-        json.push_str("\"}");
-        json
+        &self.pool[start..start + filler]
+    }
+
+    pub fn encode(
+        &mut self,
+        format: Format,
+        sequence: u64,
+        event_time_us: i64,
+    ) -> (EncodedRecord, usize) {
+        match format {
+            Format::Json => {
+                let json = self.record(sequence, event_time_us);
+                let bytes = json.len();
+                (EncodedRecord::Json(json), bytes)
+            }
+            Format::Protobuf => {
+                let mut header = String::new();
+                self.write_json_header(&mut header, sequence, event_time_us);
+                let event = protobuf::Event {
+                    event_time: event_time_us,
+                    device_id: format!("{}-{}", self.device_prefix, sequence % self.devices),
+                    event_type: Some(self.run_id.clone()),
+                    payload: Some(self.payload(header.len()).to_owned()),
+                };
+                let proto = event.encode_to_vec();
+                let bytes = proto.len();
+                (EncodedRecord::Proto(proto), bytes)
+            }
+        }
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use prost_types::field_descriptor_proto::{Label, Type};
+
+    #[test]
+    fn compiled_descriptor_matches_the_reset_table_columns() {
+        let ddl = include_str!("../../scripts/reset-table.sh");
+        let (_, columns) = ddl.split_once("CREATE TABLE $ZEROBUS_TABLE (").unwrap();
+        let (columns, _) = columns.split_once(')').unwrap();
+        let descriptor = protobuf_descriptor().unwrap();
+        assert_eq!(descriptor.field.len(), columns.trim().lines().count());
+        for (index, (column, field)) in columns.trim().lines().zip(&descriptor.field).enumerate() {
+            let mut parts = column.trim().trim_end_matches(',').split_whitespace();
+            assert_eq!(parts.next(), Some(field.name()));
+            let expected_type = match parts.next().unwrap() {
+                "TIMESTAMP" => Type::Int64,
+                "STRING" => Type::String,
+                ty => panic!("unexpected table column type: {ty}"),
+            };
+            assert_eq!(field.r#type(), expected_type);
+            assert_eq!(field.number(), index as i32 + 1);
+            let label = if parts.collect::<Vec<_>>() == ["NOT", "NULL"] {
+                Label::Required
+            } else {
+                Label::Optional
+            };
+            assert_eq!(field.label(), label);
+        }
+    }
+
+    #[test]
+    fn compiled_protobuf_preserves_the_json_values_and_reports_its_own_size() {
+        let pool = payload_pool(42);
+        let generator = || RecordGenerator::new("vm", 3, "run", 1000, 1000, pool.clone(), 42);
+        let mut json = generator();
+        let mut proto = generator();
+        for (sequence, timestamp) in [(0, 0), (999, 1_798_550_687_000_000), (1000, -1)] {
+            let (EncodedRecord::Json(value), 1000) = json.encode(Format::Json, sequence, timestamp)
+            else {
+                panic!("expected 1000 JSON bytes");
+            };
+            let (EncodedRecord::Proto(bytes), size) =
+                proto.encode(Format::Protobuf, sequence, timestamp)
+            else {
+                panic!("expected protobuf bytes");
+            };
+            assert_eq!(size, bytes.len());
+            assert!(size < value.len());
+            let json: serde_json::Value = serde_json::from_str(&value).unwrap();
+            let event = protobuf::Event::decode(bytes.as_slice()).unwrap();
+            assert_eq!(event.event_time, json["event_time"].as_i64().unwrap());
+            assert_eq!(Some(event.device_id.as_str()), json["device_id"].as_str());
+            assert_eq!(event.event_type.as_deref(), json["event_type"].as_str());
+            assert_eq!(event.payload.as_deref(), json["payload"].as_str());
+        }
+    }
 
     #[test]
     fn records_are_valid_json_of_the_exact_size() {

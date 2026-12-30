@@ -1,6 +1,7 @@
 mod config;
 mod generator;
 mod metrics;
+mod recycle;
 mod secrets;
 mod stream;
 mod worker;
@@ -13,13 +14,15 @@ use anyhow::{anyhow, bail, Result};
 use clap::Parser;
 use databricks_zerobus_ingest_sdk::ZerobusSdk;
 use futures::future::try_join_all;
-use tokio::task::JoinSet;
 use tokio::time::Instant;
+use tokio::{sync::mpsc, task::JoinSet};
 use tokio_util::sync::CancellationToken;
 use tracing_subscriber::EnvFilter;
 
-use config::{Config, BATCH_INTERVAL, DEVICES_PER_STREAM, MAX_BATCH_BYTES, METRICS_INTERVAL};
-use generator::{payload_pool, RecordGenerator};
+use config::{
+    Config, Format, BATCH_INTERVAL, DEVICES_PER_STREAM, MAX_BATCH_BYTES, METRICS_INTERVAL,
+};
+use generator::{payload_pool, protobuf_descriptor, RecordGenerator};
 use metrics::{Metrics, Reporter};
 use stream::StreamOpener;
 use worker::{Schedule, Worker};
@@ -50,6 +53,8 @@ async fn main() -> Result<()> {
     let seed = epoch_us(SystemTime::now()) as u64 ^ u64::from(std::process::id()).rotate_left(32);
     let pool = payload_pool(seed);
     let metrics = Arc::new(Metrics::new());
+    let stream_lifetime = Duration::from(config.stream_lifetime);
+    let recycling = !stream_lifetime.is_zero();
 
     let sdk = ZerobusSdk::builder()
         .endpoint(config.endpoint.as_str())
@@ -62,6 +67,11 @@ async fn main() -> Result<()> {
         credentials,
         table: config.table.clone(),
         max_inflight_batches: config.max_inflight_batches,
+        protobuf: match config.format {
+            Format::Json => None,
+            Format::Protobuf => Some(protobuf_descriptor()?),
+        },
+        open_gate: recycling.then(Default::default),
         metrics: metrics.clone(),
     });
 
@@ -97,7 +107,13 @@ async fn main() -> Result<()> {
     let cancel = CancellationToken::new();
     let batch_interval = BATCH_INTERVAL;
     let mut workers = JoinSet::new();
+    let mut recycle_slots = Vec::new();
     for (index, open) in (0..config.streams).zip(streams) {
+        let replacements = recycling.then(|| {
+            let (sender, receiver) = mpsc::channel(1);
+            recycle_slots.push(sender);
+            receiver
+        });
         let worker = Worker {
             index,
             schedule: per_stream,
@@ -116,9 +132,18 @@ async fn main() -> Result<()> {
             ),
             opener: opener.clone(),
             cancel: cancel.clone(),
+            format: config.format,
+            replacements,
         };
         workers.spawn(worker.run(open));
     }
+    let recycler = recycling.then(|| {
+        let opener = opener.clone();
+        let cancel = cancel.clone();
+        tokio::spawn(async move {
+            recycle::recycle(&opener, recycle_slots, total, stream_lifetime, cancel).await;
+        })
+    });
 
     let mut reporter = Reporter::new(&config);
     let period = METRICS_INTERVAL;
@@ -150,6 +175,14 @@ async fn main() -> Result<()> {
                     cancel.cancel();
                 }
             },
+        }
+    }
+
+    cancel.cancel();
+    if let Some(recycler) = recycler {
+        if let Err(error) = recycler.await {
+            tracing::error!("recycler failed: {error}");
+            failure.get_or_insert(anyhow!("recycler failed: {error}"));
         }
     }
 

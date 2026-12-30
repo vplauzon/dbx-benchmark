@@ -1,12 +1,16 @@
+use std::ops::Range;
 use std::sync::Arc;
 use std::time::Duration;
 
-use anyhow::{anyhow, Result};
-use databricks_zerobus_ingest_sdk::JsonString;
+use anyhow::{anyhow, bail, Result};
+use tokio::sync::mpsc;
+use tokio::task::JoinSet;
 use tokio::time::{interval_at, Instant, MissedTickBehavior};
 use tokio_util::sync::CancellationToken;
 
+use crate::config::Format;
 use crate::generator::RecordGenerator;
+use crate::recycle::Replacement;
 use crate::stream::{OpenStream, StreamOpener};
 
 /// Extra time to hand off the last due records once the duration is over.
@@ -42,56 +46,139 @@ pub struct Worker {
     pub batch_interval: Duration,
     pub max_batch_records: u64,
     pub generator: RecordGenerator,
+    pub format: Format,
+    pub replacements: Option<mpsc::Receiver<Replacement>>,
     pub opener: Arc<StreamOpener>,
     pub cancel: CancellationToken,
 }
 
+struct Slot<T> {
+    active: T,
+    next: u64,
+}
+
+impl<T> Slot<T> {
+    fn take_due(&mut self, due: u64, limit: u64) -> Option<Range<u64>> {
+        if self.next >= due {
+            return None;
+        }
+        let start = self.next;
+        self.next += (due - start).min(limit);
+        Some(start..self.next)
+    }
+
+    fn finish_probe(&mut self, candidate: T, acknowledged: bool) -> T {
+        if acknowledged {
+            std::mem::replace(&mut self.active, candidate)
+        } else {
+            candidate
+        }
+    }
+}
+
 impl Worker {
-    pub async fn run(mut self, mut open: OpenStream) -> Result<()> {
+    pub async fn run(mut self, open: OpenStream) -> Result<()> {
+        let mut slot = Slot {
+            active: open,
+            next: 0,
+        };
+        let mut drains = JoinSet::new();
+        let result = self.emit(&mut slot, &mut drains).await;
+        if let Some(mut replacements) = self.replacements.take() {
+            replacements.close();
+            if let Ok(replacement) = replacements.try_recv() {
+                drains.spawn(replacement.stream.close(self.index));
+            }
+        }
+        slot.active.close(self.index).await;
+        while let Some(result) = drains.join_next().await {
+            result?;
+        }
+        result
+    }
+
+    async fn emit(&mut self, slot: &mut Slot<OpenStream>, drains: &mut JoinSet<()>) -> Result<()> {
         let schedule = self.schedule;
         let end = schedule.start + schedule.duration;
         let hard_stop = end + self.batch_interval + HAND_OFF_GRACE;
         let mut ticker = interval_at(schedule.start + self.first_tick_offset, self.batch_interval);
         ticker.set_missed_tick_behavior(MissedTickBehavior::Skip);
 
-        let mut next: u64 = 0;
         'emit: loop {
             tokio::select! {
                 _ = ticker.tick() => {}
                 _ = self.cancel.cancelled() => break 'emit,
             }
+            while let Some(result) = drains.try_join_next() {
+                result?;
+            }
             let now = Instant::now();
             let due = schedule.due(now);
-            while next < due {
+            while slot.next < due {
                 if self.cancel.is_cancelled() || Instant::now() >= hard_stop {
                     break 'emit;
                 }
-                let count = (due - next).min(self.max_batch_records);
-                let batch: Vec<JsonString> = (next..next + count)
-                    .map(|n| JsonString(self.generator.record(n, schedule.event_time_us(n))))
+                let sequences = slot
+                    .take_due(due, self.max_batch_records)
+                    .expect("records are due");
+                let mut encoded_bytes = 0;
+                let batch = sequences
+                    .map(|n| {
+                        let (record, bytes) =
+                            self.generator
+                                .encode(self.format, n, schedule.event_time_us(n));
+                        encoded_bytes += bytes as u64;
+                        record
+                    })
                     .collect();
-                next += count;
-
-                // Blocks when max_inflight_batches is reached: that wait is part of ack latency.
-                let handed_off = Instant::now();
-                match open.stream.ingest_records_offset(batch).await {
-                    Ok(Some(offset)) => {
-                        self.opener.metrics.add_sent(count);
-                        open.tracker.register(offset, count, handed_off);
+                let replacement = self
+                    .replacements
+                    .as_mut()
+                    .and_then(|queue| queue.try_recv().ok());
+                if let Some(Replacement { stream, done }) = replacement {
+                    let probe = async {
+                        let offset = stream.send(batch, encoded_bytes).await?.ok_or_else(|| {
+                            anyhow!("nonempty probe batch did not return an offset")
+                        })?;
+                        // Keep the offset tracked while the candidate drains, even if the
+                        // run ends before the probe is acknowledged.
+                        tokio::select! {
+                            result = stream.wait_for_ack(offset) => result?,
+                            _ = tokio::time::sleep_until(hard_stop) => bail!("run ended before probe acknowledgment"),
+                            _ = self.cancel.cancelled() => bail!("run cancelled before probe acknowledgment"),
+                        }
+                        Ok::<_, anyhow::Error>(())
+                    };
+                    let acknowledged = match probe.await {
+                        Ok(()) => true,
+                        Err(error) => {
+                            self.opener.metrics.add_recycle_failure();
+                            tracing::warn!(
+                                slot = self.index,
+                                "replacement probe failed; keeping existing stream: {error}"
+                            );
+                            false
+                        }
+                    };
+                    if acknowledged {
+                        self.opener.metrics.add_recycled();
                     }
-                    Ok(None) => {}
+                    drains.spawn(slot.finish_probe(stream, acknowledged).drain(self.index));
+                    let _ = done.send(());
+                    continue;
+                }
+                match slot.active.send(batch, encoded_bytes).await {
+                    Ok(_) => {}
                     Err(error) => {
                         // Lost records are counted, not replayed: a replay would distort
                         // both the offered load and the latency distribution.
-                        self.opener.metrics.add_sent(count);
-                        self.opener.metrics.add_failed(count);
-                        open.tracker.fail_pending();
+                        slot.active.fail_pending();
                         if !error.is_retryable() {
                             return Err(anyhow!("stream {}: {error}", self.index));
                         }
                         tracing::warn!(stream = self.index, "stream lost, reopening: {error}");
                         match self.reopen().await? {
-                            Some(replacement) => open = replacement,
+                            Some(replacement) => slot.active = replacement,
                             None => return Ok(()),
                         }
                     }
@@ -102,17 +189,6 @@ impl Worker {
             }
         }
 
-        if let Err(error) = open.stream.close().await {
-            tracing::warn!(stream = self.index, "close failed: {error}");
-        }
-        let unacked = open.tracker.fail_pending();
-        let stats = open.stream.stats();
-        tracing::info!(
-            stream = self.index,
-            unacked,
-            sdk_reconnects = %stats.reconnects,
-            "stream closed"
-        );
         Ok(())
     }
 
@@ -162,5 +238,36 @@ mod tests {
             1_000
         );
         assert_eq!(schedule.event_time_us(100), 2_000_000);
+    }
+
+    #[test]
+    fn the_probe_uses_the_next_due_batch_and_promotion_does_not_restart_the_slot() {
+        let mut slot = Slot {
+            active: "old",
+            next: 0,
+        };
+        let old = slot.take_due(3, 5).unwrap();
+        let probe = slot.take_due(7, 2).unwrap();
+        assert_eq!(slot.active, "old"); // the probe has not been acknowledged
+        assert_eq!(slot.finish_probe("new", true), "old");
+        let new = slot.take_due(7, 5).unwrap();
+        assert_eq!(slot.active, "new");
+        assert!(slot.take_due(7, 5).is_none());
+        assert_eq!(
+            old.chain(probe).chain(new).collect::<Vec<_>>(),
+            (0..7).collect::<Vec<_>>()
+        );
+    }
+
+    #[test]
+    fn a_failed_probe_keeps_the_old_stream_and_does_not_replay_an_ambiguous_batch() {
+        let mut slot = Slot {
+            active: "old",
+            next: 3,
+        };
+        assert_eq!(slot.take_due(6, 2), Some(3..5));
+        assert_eq!(slot.finish_probe("candidate", false), "candidate");
+        assert_eq!(slot.active, "old");
+        assert_eq!(slot.take_due(6, 2), Some(5..6));
     }
 }

@@ -20,7 +20,7 @@ Measures the performance of the following ingestion path, and finds its breaking
 ## How the load works
 
 - **Open loop.** Record N is due at `start + N / rate`, and that due time is its `event_time`. If the emitter or Zerobus falls behind, latency rises; the delay is not hidden.
-- **Record size** is the full serialized JSON record. 1 MB = 1,000,000 bytes.
+- **Record size and offered rate** are measured in JSON-equivalent bytes in both formats. Protobuf encodes the same field values with the compiled schema in [`emitter/proto/event.proto`](emitter/proto/event.proto), which matches the table created by the reset script. 1 MB = 1,000,000 bytes.
 - **Batches.** Every 100 ms each stream hands off what is due, in batches of up to 1 MB.
 - **Failures** are counted and not replayed. The SDK's own reconnects do resend unacknowledged batches, so the table can hold duplicates.
 - **Run ID** is stored in `event_type`, so a query can isolate a run without a schema change.
@@ -31,10 +31,15 @@ One JSON line on stdout every 10 seconds, then a `summary` line. Key fields:
 
 | Field | Meaning |
 |---|---|
-| `acked_mb_per_min` | Durable throughput |
+| `acked_bytes` / `acked_mb_per_min` | Durable bytes and throughput in JSON-equivalent units |
+| `acked_encoded_bytes` / `format` | Durable encoded record bytes, excluding transport overhead and retransmissions, and the encoding used |
 | `lag_records` | Due but not yet handed to the SDK. Steady growth means the target is not met |
 | `ack_ms_p50` / `p95` / `p99` | Hand-off to durability ack. This is **not** end-to-end latency; use `sql/results.sql` for that |
 | `failed_records` | Never acknowledged |
+| `streams` / `open_streams` | Logical slots and current open SDK stream handles, including replacements and drains |
+| `streams_recycled` / `recycle_failures` | Successful handovers and failed replacement opens or probes |
+| `sdk_reconnects` / `streams_reopened` | Successful SDK recoveries and stream reopens initiated by the emitter after send errors |
+| `open_to_first_ack_ms_p50` / `_p95` / `_p99` | Time from completing stream open to its first ack, including any wait for due traffic; `null` when `open_to_first_ack_samples` is zero |
 
 ## Table fragmentation
 
@@ -49,6 +54,8 @@ Small commits from many streams create many small files. Two views of it:
 
 ## Build
 
+Build from source with Rust and `protoc` (`protobuf-compiler` on Ubuntu):
+
     cargo test
     cargo build --release
 
@@ -60,7 +67,7 @@ Prebuilt Linux x86_64 binaries (Ubuntu 24.04, glibc), no build needed:
   `https://github.com/vplauzon/dbx-benchmark/releases/download/latest/dbx-emitter-linux-x86_64.tar.gz` and `.sha256`
 - **Fixed version**: Actions → **Release** → **Run workflow** with a version such as `v0.1.0` (or push a `v*` tag) publishes a release (`.github/workflows/release.yml`).
 
-`EMITTER_RELEASE` in `bench.env` picks which one the nodes install. `bench.env.example` pins `v0.2.0`, so every experiment uses the same binary; `run.sh` prints the release it installs.
+`EMITTER_RELEASE` in `bench.env` picks which one the nodes install. `bench.env.example` pins `v0.3.0`, so every experiment uses the same binary; `run.sh` prints the release it installs. Use `v0.3.0` or later with the current launcher.
 
 ## Emitter options
 
@@ -77,8 +84,10 @@ Prebuilt Linux x86_64 binaries (Ubuntu 24.04, glibc), no build needed:
 | `--node` | required | Node name in metrics and `device_id` prefix |
 | `--target-mb-per-min` | required | Target for this process (1 MB = 1,000,000 bytes) |
 | `--record-size` | 1000 | Serialized JSON bytes per record, 300 to 1,000,000 |
-| `--streams` | 1 | Concurrent Zerobus streams in this process |
-| `--max-inflight-batches` | 128 | Unacknowledged batches per stream before hand-off blocks; worst-case memory about streams × this × 1 MB |
+| `--streams` | 1 | Logical stream slots in this process |
+| `--max-inflight-batches` | 128 | Unacknowledged batches per physical stream before hand-off blocks; up to about this value × 1 MB per open stream |
+| `--stream-lifetime` | 0s | Time to cycle through all slots, e.g. `2m`; `0s` disables recycling |
+| `--format` | json | `json` or `protobuf`; neither changes the offered rate or record size in JSON-equivalent bytes |
 | `--duration` | 5m | Length of the run, e.g. `90s`, `10m`, `1h30m` |
 | `--start-at` | now | UTC start time, e.g. `2026-12-29T15:00:00Z` (see below) |
 
@@ -92,6 +101,8 @@ Because credentials come only from Key Vault through a managed identity, the emi
 
 `run.sh` always passes `--start-at`: the next whole minute at least 2 min + 20 s per VM from now, which leaves time to deploy to every VM.
 
+With recycling enabled, the emitter attempts one round-robin replacement every `stream-lifetime / streams`, skipping missed ticks and starting no replacements in the last 30 seconds. Only one stream opens at a time. The old stream continues sending while its replacement opens. The slot sends its next due batch on the new stream and switches after that batch is acknowledged; the old stream drains in the background. The slot keeps the same schedule and sequence. A failed open leaves the old stream sending, and a failed probe is not replayed.
+
 ## Run on the scale set (Cloud Shell)
 
 `run.sh` targets every **running** VM of the scale set, so the number of started VMs sets the scale of a test.
@@ -103,7 +114,7 @@ Smoke test on one VM:
     az vmss list-instances -g <resource-group> -n <scale-set> --query "[].instanceId" -o tsv
     az vmss start -g <resource-group> -n <scale-set> --instance-ids <one-instance-id>
     bash scripts/reset-table.sh
-    # run-id, total MB/min, streams per VM, duration, record bytes, [max in-flight batches, default 128]
+    # run-id, total MB/min, streams per VM, duration, record bytes, max in-flight batches, stream lifetime, format
     bash scripts/run.sh smoke-1 1 1 1m 1000
     bash scripts/status.sh
     az vmss deallocate -g <resource-group> -n <scale-set>
@@ -112,7 +123,7 @@ Full test:
 
     az vmss start -g <resource-group> -n <scale-set>
     bash scripts/reset-table.sh
-    bash scripts/run.sh test-1 600 4 10m 1000
+    bash scripts/run.sh test-1 600 4 10m 1000 128 2m protobuf
     bash scripts/status.sh
     bash scripts/table-files.sh 60    # optional, Ctrl-C to stop
     az vmss deallocate -g <resource-group> -n <scale-set>

@@ -1,0 +1,10 @@
+syntax = "proto2";
+package benchmark;
+
+// Keep field names, types and positions in sync with scripts/reset-table.sh.
+message Event {
+  required int64 event_time = 1; // UTC epoch microseconds
+  required string device_id = 2;
+  optional string event_type = 3;
+  optional string payload = 4;
+}

@@ -1,7 +1,7 @@
 use std::time::Duration;
 
 use anyhow::{ensure, Result};
-use clap::Parser;
+use clap::{Parser, ValueEnum};
 
 /// How often each stream hands off the records that have become due.
 pub const BATCH_INTERVAL: Duration = Duration::from_millis(100);
@@ -11,6 +11,13 @@ pub const MAX_BATCH_BYTES: usize = 1_000_000;
 pub const DEVICES_PER_STREAM: u64 = 1_000;
 /// Time between metrics lines.
 pub const METRICS_INTERVAL: Duration = Duration::from_secs(10);
+
+#[derive(Clone, Copy, ValueEnum, serde::Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Format {
+    Json,
+    Protobuf,
+}
 
 /// Open-loop load generator for Databricks Zerobus Ingest.
 ///
@@ -62,6 +69,14 @@ pub struct Config {
     /// Worst-case memory is about streams * this * 1 MB.
     #[arg(long, default_value_t = 128)]
     pub max_inflight_batches: usize,
+
+    /// Time to cycle through all stream slots; 0s disables recycling.
+    #[arg(long, default_value = "0s")]
+    pub stream_lifetime: humantime::Duration,
+
+    /// Record encoding; record size and target rate are always JSON-equivalent.
+    #[arg(long, value_enum, default_value = "json")]
+    pub format: Format,
 
     /// How long to emit, e.g. 90s, 10m, 1h30m.
     #[arg(long, default_value = "5m")]

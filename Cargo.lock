@@ -341,7 +341,7 @@ dependencies = [
 
 [[package]]
 name = "dbx-emitter"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "anyhow",
  "clap",
@@ -349,6 +349,9 @@ dependencies = [
  "futures",
  "hdrhistogram",
  "humantime",
+ "prost",
+ "prost-build",
+ "prost-types",
  "reqwest",
  "serde",
  "serde_json",
